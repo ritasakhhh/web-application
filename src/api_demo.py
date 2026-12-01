@@ -1,13 +1,14 @@
 import time
 
 from api_client import ApiClient
+from worker import load_poll_seconds
 
 POLL_INTERVAL = 0.2
 WAIT_TIMEOUT = 70
 
 
 def wait_for_response(client, uid):
-    deadline = time.monotonic() + WAIT_TIMEOUT
+    deadline = time.monotonic() + WAIT_TIMEOUT + load_poll_seconds()
 
     while time.monotonic() < deadline:
         responses = client.get_response_show(uid)

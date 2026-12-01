@@ -193,3 +193,45 @@ $env:PYTHONPATH = "src"
 py -m coverage run --branch --source=api,tinydb_store,api_client -m unittest discover -s tests -p "test_api_mbt.py"
 py -m coverage report -m
 ```
+
+## Практическая работа №3. Этап 1. Асинхронные вычисления
+
+HTTP API сохраняет задачу в TinyDB со статусом `waiting`. Отдельный
+обработчик берёт задачи по очереди, ставит `processing`, запускает
+`converter.py` и сохраняет результат. Итоговый статус задачи —
+`completed` или `exception`. Обработчик выводит ход работы в терминал.
+
+Если очередь пуста, обработчик ждёт одну минуту. Интервал задаётся
+параметром `poll_minutes` в `config.ini`.
+
+### Запуск
+
+Из корня проекта установите `filelock` и запустите сервер.
+
+```powershell
+py -m pip install filelock
+.\run.bat api
+```
+
+В отдельном терминале запустите обработчик.
+
+```powershell
+py src/worker.py
+```
+
+В третьем терминале дважды запустите демо с разными свободными ID
+и полными путями к двум PNG-файлам.
+
+```powershell
+py src/api_demo.py
+```
+
+При успехе обработчик выведет `completed`, демо покажет путь к JPEG,
+а файл появится рядом с исходным PNG.
+
+### Тестирование
+
+```powershell
+$env:PYTHONPATH = "src"
+py -m unittest discover -s tests -p "test_api_mbt.py"
+```

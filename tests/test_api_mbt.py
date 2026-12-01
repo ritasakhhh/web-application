@@ -9,6 +9,7 @@ from hypothesis.stateful import Bundle, RuleBasedStateMachine, invariant, rule
 
 from api import create_app
 from api_client import ApiClient
+from worker import process_pending
 
 INITIAL_TIME = 1_700_000_000
 REPORT_SECONDS = 360
@@ -19,16 +20,19 @@ TASK_IDS = Bundle("instruction_ids")
 OPTIONAL_ID = st.one_of(st.none(), IDS)
 TEXT = st.text(alphabet="abc XYZ012_абв", min_size=0, max_size=10)
 OPTIONAL_TEXT = st.one_of(st.none(), TEXT)
-STAGES = st.sampled_from([None, "created", "running", "done", "failed"])
+STAGES = st.sampled_from([
+    None, "waiting", "processing", "completed", "exception",
+])
+RESPONSE_STAGES = st.sampled_from([None, "done", "failed"])
 
 
 @contextmanager
 def running_api():
     with TemporaryDirectory() as folder:
         db_path = Path(folder) / "test_api.json"
-        application = create_app(test_mode=True, db_path=db_path)
+        application = create_app(db_path=db_path)
         with TestClient(application) as session:
-            yield ApiClient("http://testserver", session=session)
+            yield ApiClient("http://testserver", session=session), db_path
 
 
 class ApiStateMachine(RuleBasedStateMachine):
@@ -40,7 +44,7 @@ class ApiStateMachine(RuleBasedStateMachine):
             "tinydb_store.get_current_time",
             return_value=INITIAL_TIME,
         ))
-        self.client = self.resources.enter_context(running_api())
+        self.client, self.db_path = self.resources.enter_context(running_api())
 
         self.actors = {}
         self.instructions = {}
@@ -127,19 +131,30 @@ class ApiStateMachine(RuleBasedStateMachine):
             record = {
                 "uid": uid, "datetime": self.clock.return_value,
                 "input": source, "actor": actor,
-                "description": description, "tags": tags, "stage": "created",
+                "description": description, "tags": tags, "stage": "waiting",
             }
             assert result == record
+            assert self.client.get_response_show(uid) == []
+            self.instructions[uid] = record
+        return uid
+
+    @rule()
+    def process_instructions(self):
+        pending = [
+            uid for uid, row in self.instructions.items()
+            if row["stage"] == "waiting"
+        ]
+        assert process_pending(self.db_path, test_mode=True) == bool(pending)
+        for uid in pending:
+            row = self.instructions[uid]
             expected = {
                 "uid": uid, "datetime": self.clock.return_value,
                 "output": str(Path.cwd() / f"{uid}.jpg"),
                 "stage": "done", "failure": "", "instruction": uid,
             }
-            responses = self.client.get_response_show(uid)
-            assert responses == [expected]
-            self.instructions[uid] = {**record, "stage": "done"}
+            assert self.client.get_response_show(uid) == [expected]
+            row["stage"] = "completed"
             self.responses[uid] = expected
-        return uid
 
     @rule(uid=TASK_IDS)
     def pop_instruction(self, uid):
@@ -147,6 +162,8 @@ class ApiStateMachine(RuleBasedStateMachine):
 
         if uid not in self.instructions:
             assert result == {"error": "Instruction not found"}
+        elif uid not in self.responses:
+            assert result == {"error": "Instruction is still running"}
         else:
             assert result == {"deleted": uid}
             del self.instructions[uid]
@@ -182,7 +199,7 @@ class ApiStateMachine(RuleBasedStateMachine):
             }
             assert result == self.instructions[uid]
 
-    @rule(instruction=TASK_IDS, stage=STAGES)
+    @rule(instruction=TASK_IDS, stage=RESPONSE_STAGES)
     def show_response(self, instruction, stage):
         expected = [
             item for item in self.responses.values()
@@ -201,7 +218,7 @@ class ApiStateMachine(RuleBasedStateMachine):
         expected = []
 
         for task in self.instructions.values():
-            if task["datetime"] >= cutoff:
+            if task["datetime"] >= cutoff and task["uid"] in self.responses:
                 response = self.responses[task["uid"]]
                 expected.append({
                     "description": task["description"],

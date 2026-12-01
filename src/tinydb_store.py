@@ -1,8 +1,27 @@
+from contextlib import contextmanager
+from pathlib import Path
+
+from filelock import FileLock
 from tinydb import Query, TinyDB, where
 
 from first_step import get_current_time
 
 SIX_MINUTES = 6 * 60
+DB_PATH = Path(__file__).resolve().parents[1] / "api_db.json"
+PENDING_STAGES = ("waiting", "processing")
+LEGACY_PENDING_STAGES = ("created", "running")
+ACTIVE_STAGES = PENDING_STAGES + LEGACY_PENDING_STAGES
+
+
+@contextmanager
+def open_store(path):
+    path = Path(path).resolve()
+    with FileLock(f"{path}.lock"):
+        store = TinyDbStore(path)
+        try:
+            yield store
+        finally:
+            store.close()
 
 
 class TinyDbStore:
@@ -42,6 +61,11 @@ class TinyDbStore:
 
     def delete(self, table_name, field, value):
         return self.db.table(table_name).remove(where(field) == value)
+
+    def pending_instructions(self):
+        return self.db.table("Instruction").search(
+            where("stage").one_of(ACTIVE_STAGES),
+        )
 
     def get_recent_responses(self):
         cutoff = get_current_time() - SIX_MINUTES
