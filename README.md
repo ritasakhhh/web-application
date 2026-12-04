@@ -241,3 +241,20 @@ PUT, получает её статусы через Server-Sent Events и во�
 Чтобы увидеть ожидание, запустите `py src/worker.py` в третьем
 терминале после появления `waiting`. Демо выведет итоговый статус
 и путь к JPEG или текст ошибки.
+
+## Практическая работа №3. Этап 3. Интеграционное тестирование
+
+`tests/test_api_integration.py` запускает HTTP-сервер с временной
+базой TinyDB. Тесты вызывают `ApiClient.convert_async()`, проверяют
+статусы из SSE, готовый JPEG и сообщение об ошибке преобразования.
+Тесты сами запускают сервер и вызывают обработчик очереди.
+
+Запустите интеграционные и модельные тесты из корня проекта.
+Отчёт показывает покрытие строк и ветвей сервера, клиента,
+хранилища и обработчика.
+
+```powershell
+$env:PYTHONPATH = "src"
+py -m coverage run --branch --source=api,api_client,tinydb_store,worker -m unittest discover -s tests -p "test_api*.py"
+py -m coverage report -m --fail-under=100
+```
