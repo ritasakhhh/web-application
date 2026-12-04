@@ -1,12 +1,19 @@
+import asyncio
+import json
+import re
+
 from fastapi import APIRouter, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
+from starlette.concurrency import run_in_threadpool
 
 from tinydb_store import ACTIVE_STAGES, DB_PATH, open_store
 
 PREFIX = "/private/api/v2"
 JSON_TYPE = "application/json"
+SSE_TYPE = "text/event-stream"
+STATUS_INTERVAL = 0.2
 UNSUPPORTED_MEDIA_TYPE = 415
 NOT_ACCEPTABLE = 406
 
@@ -40,9 +47,15 @@ async def check_headers(request, call_next):
                 status_code=UNSUPPORTED_MEDIA_TYPE,
             )
 
-    if request.headers.get("accept") != JSON_TYPE:
+    accept = JSON_TYPE
+    if request.method == "GET" and re.fullmatch(
+        rf"{PREFIX}/show/instruction/[^/]+/events", request.url.path,
+    ):
+        accept = SSE_TYPE
+
+    if request.headers.get("accept") != accept:
         return JSONResponse(
-            {"error": "Accept must be application/json"},
+            {"error": f"Accept must be {accept}"},
             status_code=NOT_ACCEPTABLE,
         )
 
@@ -156,6 +169,41 @@ async def get_instruction_show(
 ):
     with open_store(request.app.state.db_path) as store:
         return store.find("Instruction", actor=actor, uid=uid, stage=stage)
+
+
+def read_instruction_stage(db_path, uid):
+    with open_store(db_path) as store:
+        return store.get("Instruction", uid)["stage"]
+
+
+async def instruction_events(db_path, uid):
+    previous_stage = None
+    while True:
+        try:
+            stage = await run_in_threadpool(
+                read_instruction_stage, db_path, uid,
+            )
+        except ValueError as error:
+            yield f"data: {json.dumps({'error': str(error)})}\n\n"
+            return
+
+        if stage != previous_stage:
+            yield f"data: {json.dumps({'stage': stage})}\n\n"
+            previous_stage = stage
+
+        if stage not in ACTIVE_STAGES:
+            return
+
+        await asyncio.sleep(STATUS_INTERVAL)
+
+
+@router.get("/show/instruction/{uid}/events")
+async def get_instruction_events(request: Request, uid: int):
+    return StreamingResponse(
+        instruction_events(request.app.state.db_path, uid),
+        media_type=SSE_TYPE,
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @router.post("/revise/instruction")

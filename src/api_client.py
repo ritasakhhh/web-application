@@ -1,13 +1,53 @@
+import json
+
 import httpx
 
 PREFIX = "/private/api/v2"
 DEFAULT_URL = "http://127.0.0.1:8000"
 REQUEST_TIMEOUT = 10
+SSE_TYPE = "text/event-stream"
+FINAL_STAGES = {"completed", "exception"}
 
 HEADERS = {
     "Accept": "application/json",
     "Content-Type": "application/json",
 }
+
+
+def instruction_params(input_path, actor, description, tags):
+    params = {
+        "input": input_path,
+        "actor": actor,
+        "description": description,
+        "tags": tags,
+    }
+    return {key: value for key, value in params.items() if value is not None}
+
+
+async def wait_for_stage(session, uid, on_stage):
+    path = f"/show/instruction/{uid}/events"
+    timeout = httpx.Timeout(REQUEST_TIMEOUT, read=None)
+    async with session.stream(
+        "GET", path, headers={"Accept": SSE_TYPE}, timeout=timeout,
+    ) as response:
+        response.raise_for_status()
+        content_type = response.headers.get("content-type", "")
+        if content_type.split(";", 1)[0] != SSE_TYPE:
+            raise RuntimeError("Expected a text/event-stream response")
+
+        async for line in response.aiter_lines():
+            if not line.startswith("data: "):
+                continue
+            event = json.loads(line.removeprefix("data: "))
+            if "error" in event:
+                return event
+            stage = event["stage"]
+            if on_stage is not None:
+                on_stage(stage)
+            if stage in FINAL_STAGES:
+                return event
+
+    raise RuntimeError("Event stream ended before conversion finished")
 
 
 class ApiClient:
@@ -101,13 +141,43 @@ class ApiClient:
         return self._call(
             "PUT",
             f"/submit/instruction/{uid}",
-            params={
-                "input": input_path,
-                "actor": actor,
-                "description": description,
-                "tags": tags,
-            },
+            params=instruction_params(input_path, actor, description, tags),
         )
+
+    async def convert_async(
+            self,
+            uid,
+            input_path,
+            actor,
+            description="PNG to JPEG",
+            tags="png,jpeg",
+            on_stage=None,
+    ):
+        params = instruction_params(input_path, actor, description, tags)
+        async with httpx.AsyncClient(
+            base_url=self.base_url + PREFIX,
+            headers=HEADERS,
+            timeout=REQUEST_TIMEOUT,
+            trust_env=False,
+        ) as session:
+            response = await session.put(
+                f"/submit/instruction/{uid}", params=params,
+            )
+            response.raise_for_status()
+            instruction = response.json()
+            if "error" in instruction:
+                return instruction
+
+            event = await wait_for_stage(session, uid, on_stage)
+            if "error" in event:
+                return event
+
+            response = await session.get(f"/show/response/{uid}")
+            response.raise_for_status()
+            results = response.json()
+            if not results:
+                return {"error": "Response not found"}
+            return results[0]
 
     def delete_instruction_pop(self, uid):
         return self._call(

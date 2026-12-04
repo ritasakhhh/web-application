@@ -1,24 +1,9 @@
-import time
+import asyncio
 
 from api_client import ApiClient
 from worker import load_poll_seconds
 
-POLL_INTERVAL = 0.2
 WAIT_TIMEOUT = 70
-
-
-def wait_for_response(client, uid):
-    deadline = time.monotonic() + WAIT_TIMEOUT + load_poll_seconds()
-
-    while time.monotonic() < deadline:
-        responses = client.get_response_show(uid)
-
-        if responses:
-            return responses[0]
-
-        time.sleep(POLL_INTERVAL)
-
-    raise TimeoutError("Conversion did not finish in time")
 
 
 def main():
@@ -33,14 +18,20 @@ def main():
         if not actors:
             print(client.put_actor_submit(0, "Windows", "api_demo"))
 
-        instruction = client.put_instruction_submit(uid, source, 0)
-        print(instruction)
+        def show_stage(stage):
+            print(f"Instruction {uid}: {stage}", flush=True)
 
-        if "error" in instruction:
+        timeout = WAIT_TIMEOUT + load_poll_seconds()
+        conversion = client.convert_async(uid, source, 0, on_stage=show_stage)
+        try:
+            result = asyncio.run(asyncio.wait_for(conversion, timeout=timeout))
+        except TimeoutError:
+            print("Conversion did not finish in time")
             return
 
-        print(wait_for_response(client, uid))
-        print(client.get_report_show())
+        print(result)
+        if "error" not in result:
+            print(client.get_report_show())
 
     finally:
         client.close()
